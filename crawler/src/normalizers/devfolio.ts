@@ -45,7 +45,19 @@ export function normalizeDevfolioOpportunity(rawItem: any): Opportunity {
   
   // Registration deadline date
   const deadlineRaw = rawItem.hackathon_setting?.reg_ends_at || rawItem.ends_at || rawItem.starts_at || "";
-  const deadline = deadlineRaw ? deadlineRaw.split("T")[0] : new Date().toISOString().split("T")[0];
+  let deadline = "";
+  let isDeadlineEstimated = false;
+
+  if (deadlineRaw) {
+    deadline = deadlineRaw.split("T")[0];
+  }
+
+  if (!deadline || isNaN(new Date(deadline).getTime())) {
+    // Default estimated deadline: 14 days from today
+    const estDate = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+    deadline = estDate.toISOString().split("T")[0];
+    isDeadlineEstimated = true;
+  }
 
   const description = sanitizeDescription(rawItem.desc || rawItem.tagline || "");
 
@@ -73,5 +85,6 @@ export function normalizeDevfolioOpportunity(rawItem: any): Opportunity {
     isActive,
     tags,
     hash,
+    isDeadlineEstimated,
   };
 }

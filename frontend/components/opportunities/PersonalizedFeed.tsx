@@ -69,6 +69,7 @@ export function PersonalizedFeed() {
 
   // Load all required firestore collections
   const loadFeedData = useCallback(() => {
+    console.log(`[Feed Audit] loadFeedData() triggered. User logged in: ${!!user?.uid} (UID: ${user?.uid || "guest"})`);
     if (user?.uid) {
       Promise.all([
         getOpportunities(),
@@ -77,6 +78,7 @@ export function PersonalizedFeed() {
         getApplications(user.uid)
       ])
         .then(([allOpps, userProfile, bookmarks, apps]) => {
+          console.log(`[Feed Audit] Logged-in feed loaded. Total opportunities: ${allOpps.length}, Bookmarks: ${bookmarks.length}, Apps: ${apps.length}`);
           setOpportunities(allOpps);
           setProfile(userProfile);
           setSavedIds(bookmarks);
@@ -87,6 +89,7 @@ export function PersonalizedFeed() {
     } else {
       getOpportunities()
         .then((allOpps) => {
+          console.log(`[Feed Audit] Guest feed loaded. Total opportunities: ${allOpps.length}`);
           setOpportunities(allOpps);
           setProfile(null);
           setSavedIds([]);
@@ -103,15 +106,31 @@ export function PersonalizedFeed() {
     }
   }, [user, authLoading, loadFeedData]);
 
-  // Sync bookmarks/tracker updates instantly across sections
+  // Sync bookmarks/tracker updates instantly across sections without re-fetching opportunities
+  const syncBookmarks = useCallback(() => {
+    if (user?.uid) {
+      getSavedOpportunities(user.uid)
+        .then(setSavedIds)
+        .catch(console.error);
+    }
+  }, [user]);
+
+  const syncApplications = useCallback(() => {
+    if (user?.uid) {
+      getApplications(user.uid)
+        .then(setApplications)
+        .catch(console.error);
+    }
+  }, [user]);
+
   useEffect(() => {
-    window.addEventListener("bookmark-updated", loadFeedData);
-    window.addEventListener("tracker-updated", loadFeedData);
+    window.addEventListener("bookmark-updated", syncBookmarks);
+    window.addEventListener("tracker-updated", syncApplications);
     return () => {
-      window.removeEventListener("bookmark-updated", loadFeedData);
-      window.removeEventListener("tracker-updated", loadFeedData);
+      window.removeEventListener("bookmark-updated", syncBookmarks);
+      window.removeEventListener("tracker-updated", syncApplications);
     };
-  }, [loadFeedData]);
+  }, [syncBookmarks, syncApplications]);
 
   // Bookmark / status toggling actions
   const handleToggleSave = async (oppId: string) => {
@@ -134,7 +153,7 @@ export function PersonalizedFeed() {
       window.dispatchEvent(new Event("bookmark-updated"));
     } catch (err) {
       console.error("Failed to save/unsave bookmark:", err);
-      loadFeedData();
+      syncBookmarks();
     }
   };
 

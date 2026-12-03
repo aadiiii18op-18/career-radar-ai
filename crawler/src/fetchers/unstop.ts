@@ -123,7 +123,19 @@ export async function fetchUnstopOpportunities(): Promise<Opportunity[]> {
           const description = sanitizeDescription(rawDesc);
 
           const deadlineRaw = rawItem.regnRequirements?.end_regn_dt || rawItem.end_date || "";
-          const deadline = deadlineRaw ? deadlineRaw.split("T")[0] : new Date().toISOString().split("T")[0];
+          let deadline = "";
+          let isDeadlineEstimated = false;
+
+          if (deadlineRaw) {
+            deadline = deadlineRaw.split("T")[0];
+          }
+
+          if (!deadline || isNaN(new Date(deadline).getTime())) {
+            // Default estimated deadline: 21 days from today
+            const estDate = new Date(Date.now() + 21 * 24 * 60 * 60 * 1000);
+            deadline = estDate.toISOString().split("T")[0];
+            isDeadlineEstimated = true;
+          }
 
           const linkUrl = rawItem.seo_url || rawItem.short_url || (rawItem.short_id ? `https://unstop.com/o/${rawItem.short_id}` : "https://unstop.com");
 
@@ -150,6 +162,7 @@ export async function fetchUnstopOpportunities(): Promise<Opportunity[]> {
             tags,
             hash,
             isActive,
+            isDeadlineEstimated,
           };
 
           allOpportunities.push(opportunity);

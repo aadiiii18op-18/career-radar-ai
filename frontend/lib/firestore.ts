@@ -12,16 +12,57 @@ import {
   where,
   increment,
   updateDoc,
+  limit,
+  startAfter,
+  type DocumentSnapshot,
 } from "firebase/firestore";
 import type { Opportunity } from "@/types/opportunity";
 import { getFirebaseDb } from "@/lib/firebase/config";
 import type { UserProfile } from "@/types/profile";
+
+export type { DocumentSnapshot };
+
+// Global execution counters for read audit debugging
+export const executionCounters = {
+  getOpportunities: 0,
+  getOpportunitiesPaginated: 0,
+  getOpportunitiesPaginatedFallbacks: 0,
+  getSimilarOpportunities: 0,
+  getOpportunityById: 0,
+  getSavedOpportunities: 0,
+  getApplications: 0,
+  getProfile: 0,
+  totalFirestoreDocsRead: 0,
+};
+
+if (typeof window !== "undefined") {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (window as any).__FIRESTORE_AUDIT__ = executionCounters;
+}
+
+// In-Memory Cache & In-Flight Promise for full opportunity dataset (e.g. Feed / AI Matching)
+interface OpportunityCache {
+  data: Opportunity[];
+  timestamp: number;
+}
+let opportunityCache: OpportunityCache | null = null;
+let inflightOpportunitiesPromise: Promise<Opportunity[]> | null = null;
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+export function invalidateOpportunityCache(): void {
+  opportunityCache = null;
+  inflightOpportunitiesPromise = null;
+}
 
 /**
  * Fetch the profile document for a given user UID.
  * Returns null if the document does not exist yet.
  */
 export async function getProfile(uid: string): Promise<UserProfile | null> {
+  executionCounters.getProfile++;
+  executionCounters.totalFirestoreDocsRead += 1;
+  console.log(`[Firestore Audit] getProfile() [DOC READ: 1] User: ${uid} (Total profile calls: ${executionCounters.getProfile})`);
+  
   const ref = doc(getFirebaseDb(), "users", uid);
   const snap = await getDoc(ref);
 
@@ -77,39 +118,204 @@ export async function unsaveOpportunity(uid: string, opportunityId: string): Pro
  * Fetch all saved opportunity IDs for a user.
  */
 export async function getSavedOpportunities(uid: string): Promise<string[]> {
+  executionCounters.getSavedOpportunities++;
   const colRef = collection(getFirebaseDb(), "users", uid, "saved_opportunities");
   const snap = await getDocs(colRef);
+  executionCounters.totalFirestoreDocsRead += snap.docs.length;
+  console.log(`[Firestore Audit] getSavedOpportunities() [SUBCOLLECTION READ] Docs read: ${snap.docs.length} (Total calls: ${executionCounters.getSavedOpportunities})`);
   return snap.docs.map((d) => d.id);
 }
 
+const getTimestampMs = (val: unknown): number => {
+  if (!val) return 0;
+  const tsObj = val as { toDate?: () => Date; seconds?: number };
+  if (typeof tsObj.toDate === "function") return tsObj.toDate().getTime();
+  if (typeof tsObj.seconds === "number") {
+    return tsObj.seconds * 1000;
+  }
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === "string" || typeof val === "number") {
+    return new Date(val).getTime() || 0;
+  }
+  return 0;
+};
+
 /**
- * Fetch all opportunities from the Firestore collection.
+ * Fetch all opportunities with in-memory TTL caching and inflight request deduplication.
+ * Prevents multiple parallel components (e.g. on Dashboard) from downloading the DB multiple times.
  */
-export async function getOpportunities(): Promise<Opportunity[]> {
+export async function getOpportunities(options?: { forceFresh?: boolean }): Promise<Opportunity[]> {
+  executionCounters.getOpportunities++;
+  const now = Date.now();
+  if (!options?.forceFresh && opportunityCache && now - opportunityCache.timestamp < CACHE_TTL_MS) {
+    console.log(`[Firestore Audit] getOpportunities() [CACHE HIT: 0 reads]. Cached items: ${opportunityCache.data.length} (Total calls: ${executionCounters.getOpportunities})`);
+    return opportunityCache.data;
+  }
+
+  if (inflightOpportunitiesPromise) {
+    console.log(`[Firestore Audit] getOpportunities() [IN-FLIGHT DEDUP: 0 extra reads]. Sharing promise with concurrent caller.`);
+    return inflightOpportunitiesPromise;
+  }
+
+  inflightOpportunitiesPromise = (async () => {
+    try {
+      console.log(`[Firestore Audit] getOpportunities() [NETWORK READ: FULL COLLECTION SCAN] Fetching collection /opportunities from Firestore...`);
+      const colRef = collection(getFirebaseDb(), "opportunities");
+      const snap = await getDocs(colRef);
+      executionCounters.totalFirestoreDocsRead += snap.docs.length;
+      console.log(`[Firestore Audit] getOpportunities() [NETWORK READ COMPLETED] Docs read: ${snap.docs.length} (Cumulative total docs read: ${executionCounters.totalFirestoreDocsRead})`);
+
+      const opps: Opportunity[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: data.title ?? "",
+          category: data.category ?? "Internship",
+          organizer: data.organizer ?? "",
+          deadline: data.deadline ?? "",
+          description: data.description ?? "",
+          applyUrl: data.applyUrl ?? data.url ?? "",
+          url: data.url,
+          source: data.source,
+          externalId: data.externalId,
+          updatedAt: data.updatedAt,
+          isActive: data.isActive,
+          tags: data.tags,
+          hash: data.hash,
+          createdAt: data.createdAt,
+          views: data.views,
+          isDeadlineEstimated: data.isDeadlineEstimated,
+        };
+      });
+
+      opps.sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+      opportunityCache = { data: opps, timestamp: Date.now() };
+      return opps;
+    } finally {
+      inflightOpportunitiesPromise = null;
+    }
+  })();
+
+  return inflightOpportunitiesPromise;
+}
+
+export interface PaginatedOpportunitiesResult {
+  opportunities: Opportunity[];
+  firstDoc: DocumentSnapshot | null;
+  lastDoc: DocumentSnapshot | null;
+  hasMore: boolean;
+}
+
+export interface PaginationParams {
+  pageSize?: number;
+  startAfterDoc?: DocumentSnapshot | null;
+  categories?: string[];
+  sources?: string[];
+  showOnlyActive?: boolean;
+  sortBy?: string;
+}
+
+/**
+ * Real Firestore-side cursor pagination (limit: 20 per request).
+ * Queries Firestore directly using limit and startAfter cursor.
+ */
+export async function getOpportunitiesPaginated(
+  params: PaginationParams = {}
+): Promise<PaginatedOpportunitiesResult> {
+  executionCounters.getOpportunitiesPaginated++;
+  const pageSize = params.pageSize || 20;
   const colRef = collection(getFirebaseDb(), "opportunities");
-  const q = query(colRef, orderBy("createdAt", "desc"));
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => {
-    const data = d.data();
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const constraints: any[] = [];
+
+  // Filter: Category
+  if (params.categories && params.categories.length === 1) {
+    constraints.push(where("category", "==", params.categories[0]));
+  } else if (params.categories && params.categories.length > 1 && params.categories.length <= 10) {
+    constraints.push(where("category", "in", params.categories));
+  }
+
+  // Filter: Source
+  if (params.sources && params.sources.length === 1) {
+    constraints.push(where("source", "==", params.sources[0]));
+  } else if (params.sources && params.sources.length > 1 && params.sources.length <= 10) {
+    constraints.push(where("source", "in", params.sources));
+  }
+
+  // Filter: Active status
+  if (params.showOnlyActive) {
+    constraints.push(where("isActive", "==", true));
+  }
+
+  // Sorting
+  if (params.sortBy === "Deadline Soonest") {
+    constraints.push(orderBy("deadline", "asc"));
+  } else if (params.sortBy === "Deadline Latest") {
+    constraints.push(orderBy("deadline", "desc"));
+  } else {
+    // Default / Latest Added
+    constraints.push(orderBy("createdAt", "desc"));
+  }
+
+  // Pagination Cursor
+  if (params.startAfterDoc) {
+    constraints.push(startAfter(params.startAfterDoc));
+  }
+
+  // Limit: fetch pageSize + 1 to determine if next page exists
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const q = query(colRef, ...constraints);
+    const snap = await getDocs(q);
+    executionCounters.totalFirestoreDocsRead += snap.docs.length;
+    console.log(`[Firestore Audit] query=getOpportunitiesPaginated docsReturned=${snap.docs.length} fullCollectionFallback=false (Total paginated calls: ${executionCounters.getOpportunitiesPaginated})`);
+
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+
+    const opportunities: Opportunity[] = pageDocs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: data.title ?? "",
+        category: data.category ?? "Internship",
+        organizer: data.organizer ?? "",
+        deadline: data.deadline ?? "",
+        description: data.description ?? "",
+        applyUrl: data.applyUrl ?? data.url ?? "",
+        url: data.url,
+        source: data.source,
+        externalId: data.externalId,
+        updatedAt: data.updatedAt,
+        isActive: data.isActive,
+        tags: data.tags,
+        hash: data.hash,
+        createdAt: data.createdAt,
+        views: data.views,
+        isDeadlineEstimated: data.isDeadlineEstimated,
+      };
+    });
+
     return {
-      id: d.id,
-      title: data.title ?? "",
-      category: data.category ?? "Internship",
-      organizer: data.organizer ?? "",
-      deadline: data.deadline ?? "",
-      description: data.description ?? "",
-      applyUrl: data.applyUrl ?? data.url ?? "",
-      url: data.url,
-      source: data.source,
-      externalId: data.externalId,
-      updatedAt: data.updatedAt,
-      isActive: data.isActive,
-      tags: data.tags,
-      hash: data.hash,
-      createdAt: data.createdAt,
-      views: data.views,
+      opportunities,
+      firstDoc: pageDocs.length > 0 ? pageDocs[0] : null,
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
     };
-  });
+  } catch (err: unknown) {
+    executionCounters.getOpportunitiesPaginatedFallbacks++;
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error(`[Firestore Audit] query=getOpportunitiesPaginated ERROR: ${errorMsg} fullCollectionFallback=false`);
+    console.error(`[Firestore Audit] [COMPOSITE INDEX REQUIRED] If this is an index error, create the index in Firebase Console.`);
+    return {
+      opportunities: [],
+      firstDoc: null,
+      lastDoc: null,
+      hasMore: false,
+    };
+  }
 }
 
 /**
@@ -139,8 +345,11 @@ export interface Application {
  * Fetch all applications for a user.
  */
 export async function getApplications(uid: string): Promise<Application[]> {
+  executionCounters.getApplications++;
   const colRef = collection(getFirebaseDb(), "users", uid, "applications");
   const snap = await getDocs(colRef);
+  executionCounters.totalFirestoreDocsRead += snap.docs.length;
+  console.log(`[Firestore Audit] getApplications() [SUBCOLLECTION READ] Docs read: ${snap.docs.length} (Total calls: ${executionCounters.getApplications})`);
   return snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -242,9 +451,10 @@ export interface OpportunityStats {
 
 /**
  * Calculates overall counts, status counts, source distribution, and category distribution.
+ * Accepts an optional pre-fetched opportunities array to avoid redundant full-collection reads.
  */
-export async function getOpportunityStats(): Promise<OpportunityStats> {
-  const opportunities = await getOpportunities();
+export async function getOpportunityStats(providedOpportunities?: Opportunity[]): Promise<OpportunityStats> {
+  const opportunities = providedOpportunities || await getOpportunities();
   const todayStr = new Date().toISOString().split("T")[0];
   
   const stats: OpportunityStats = {
@@ -283,9 +493,10 @@ export interface DataQualityMetrics {
 
 /**
  * Checks for missing critical opportunity fields and computes database completeness metric.
+ * Accepts an optional pre-fetched opportunities array to avoid redundant full-collection reads.
  */
-export async function getDataQualityMetrics(): Promise<DataQualityMetrics> {
-  const opportunities = await getOpportunities();
+export async function getDataQualityMetrics(providedOpportunities?: Opportunity[]): Promise<DataQualityMetrics> {
+  const opportunities = providedOpportunities || await getOpportunities();
   const metrics: DataQualityMetrics = {
     missingTitle: 0,
     missingDescription: 0,
@@ -330,9 +541,10 @@ export interface DuplicateReport {
 
 /**
  * Scans the database using fingerprint hashes to identify and group duplicate opportunity listings.
+ * Accepts an optional pre-fetched opportunities array to avoid redundant full-collection reads.
  */
-export async function getDuplicateReport(): Promise<DuplicateReport> {
-  const opportunities = await getOpportunities();
+export async function getDuplicateReport(providedOpportunities?: Opportunity[]): Promise<DuplicateReport> {
+  const opportunities = providedOpportunities || await getOpportunities();
   const hashGroups: Record<string, Opportunity[]> = {};
   
   opportunities.forEach((opp) => {
@@ -369,6 +581,10 @@ export async function getDuplicateReport(): Promise<DuplicateReport> {
  * Fetch a single opportunity by ID.
  */
 export async function getOpportunityById(id: string): Promise<Opportunity | null> {
+  executionCounters.getOpportunityById++;
+  executionCounters.totalFirestoreDocsRead += 1;
+  console.log(`[Firestore Audit] getOpportunityById() [DOC READ: 1] ID: ${id} (Total calls: ${executionCounters.getOpportunityById})`);
+
   const ref = doc(getFirebaseDb(), "opportunities", id);
   const snap = await getDoc(ref);
   if (!snap.exists()) return null;
@@ -390,6 +606,7 @@ export async function getOpportunityById(id: string): Promise<Opportunity | null
     hash: data.hash,
     createdAt: data.createdAt,
     views: data.views,
+    isDeadlineEstimated: data.isDeadlineEstimated,
   };
 }
 
@@ -407,15 +624,48 @@ export async function incrementOpportunityViews(id: string): Promise<void> {
 
 /**
  * Returns up to 5 opportunities ranked by similarity to the current opportunity.
- * Prioritizes: same category (+10), overlapping tags (+3 per tag), same source (+2), same organizer (+5).
+ * Targeted category query: reads at most 10 documents instead of the whole collection.
  */
 export async function getSimilarOpportunities(opportunity: Opportunity): Promise<Opportunity[]> {
+  executionCounters.getSimilarOpportunities++;
   try {
-    const all = await getOpportunities();
-    const filtered = all.filter((o) => o.id !== opportunity.id);
+    console.log(`[Firestore Audit] getSimilarOpportunities() [TARGETED CATEGORY QUERY: limit 10] Category: ${opportunity.category} (Total calls: ${executionCounters.getSimilarOpportunities})`);
+    const colRef = collection(getFirebaseDb(), "opportunities");
+    const q = query(
+      colRef,
+      where("category", "==", opportunity.category),
+      limit(10)
+    );
+    const snap = await getDocs(q);
+    executionCounters.totalFirestoreDocsRead += snap.docs.length;
+    console.log(`[Firestore Audit] getSimilarOpportunities() [SUCCESS: ${snap.docs.length} READS]`);
+    const candidates = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: data.title ?? "",
+          category: data.category ?? "Internship",
+          organizer: data.organizer ?? "",
+          deadline: data.deadline ?? "",
+          description: data.description ?? "",
+          applyUrl: data.applyUrl ?? data.url ?? "",
+          url: data.url,
+          source: data.source,
+          externalId: data.externalId,
+          updatedAt: data.updatedAt,
+          isActive: data.isActive,
+          tags: data.tags,
+          hash: data.hash,
+          createdAt: data.createdAt,
+          views: data.views,
+          isDeadlineEstimated: data.isDeadlineEstimated,
+        } as Opportunity;
+      })
+      .filter((o) => o.id !== opportunity.id);
+
     const tagsA = opportunity.tags || [];
-    
-    const scored = filtered.map((o) => {
+    const scored = candidates.map((o) => {
       let score = 0;
       if (o.category === opportunity.category) {
         score += 10;
@@ -443,3 +693,4 @@ export async function getSimilarOpportunities(opportunity: Opportunity): Promise
     return [];
   }
 }
+

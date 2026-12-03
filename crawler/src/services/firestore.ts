@@ -2,23 +2,26 @@ import * as admin from "firebase-admin";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { Firestore } from "@google-cloud/firestore";
-import { OAuth2Client } from "google-auth-library";
 import type { Opportunity } from "../types/opportunity";
 
 let db: admin.firestore.Firestore | null = null;
 
 /**
  * Initializes Firestore admin instance lazily.
- * Uses service account JSON from FIREBASE_SERVICE_ACCOUNT if available,
- * otherwise falls back to local default project ID initialization or CLI credentials.
+ * Uses service account JSON from env, local key files, or candidate paths.
  */
 export function initFirestore(): admin.firestore.Firestore {
   if (db) return db;
 
-  const serviceAccountEnv = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (admin.apps.length > 0) {
+    db = admin.firestore();
+    return db;
+  }
+
   const projectIdEnv = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "career-radar-ai";
 
+  // 1. Check direct env variable JSON string
+  const serviceAccountEnv = process.env.FIREBASE_SERVICE_ACCOUNT;
   if (serviceAccountEnv) {
     try {
       const serviceAccount = JSON.parse(serviceAccountEnv);
@@ -27,50 +30,44 @@ export function initFirestore(): admin.firestore.Firestore {
       });
       console.log("[Firestore Service] Initialized using Service Account environment variable.");
       db = admin.firestore();
+      return db;
     } catch (err: any) {
-      console.error("[Firestore Service] Failed to parse service account JSON:", err.message);
-      admin.initializeApp({
-        projectId: projectIdEnv,
-      });
-      console.log("[Firestore Service] Falling back to default project ID initialization.");
-      db = admin.firestore();
-    }
-  } else {
-    // Try to load token from local Firebase CLI configstore
-    const configPath = path.join(os.homedir(), ".config", "configstore", "firebase-tools.json");
-    if (fs.existsSync(configPath)) {
-      try {
-        const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        const accessToken = config.tokens?.access_token;
-        if (accessToken) {
-          const authClient = new OAuth2Client();
-          authClient.setCredentials({ access_token: accessToken });
-          db = new Firestore({
-            projectId: projectIdEnv,
-            authClient: authClient as any
-          }) as any;
-          console.log("[Firestore Service] Initialized direct Firestore client using local Firebase CLI token.");
-        } else {
-          throw new Error("No access token found in configstore.");
-        }
-      } catch (err: any) {
-        console.error("[Firestore Service] Failed to load local Firebase CLI token:", err.message);
-        admin.initializeApp({
-          projectId: projectIdEnv,
-        });
-        console.log("[Firestore Service] Falling back to default project ID initialization.");
-        db = admin.firestore();
-      }
-    } else {
-      admin.initializeApp({
-        projectId: projectIdEnv,
-      });
-      console.log("[Firestore Service] Initialized using default project ID:", projectIdEnv);
-      db = admin.firestore();
+      console.error("[Firestore Service] Failed to parse service account JSON string:", err.message);
     }
   }
 
-  return db!;
+  // 2. Check candidate local service account JSON paths
+  const candidateKeyPaths = [
+    process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    path.join(__dirname, "../../serviceAccountKey.json"),
+    path.join(__dirname, "../serviceAccountKey.json"),
+    path.join(process.cwd(), "serviceAccountKey.json"),
+    path.join(os.homedir(), "Downloads", "career-radar-ai-firebase-adminsdk-fbsvc-04785ce6f9.json"),
+  ].filter(Boolean) as string[];
+
+  for (const keyPath of candidateKeyPaths) {
+    if (fs.existsSync(keyPath)) {
+      try {
+        const serviceAccount = JSON.parse(fs.readFileSync(keyPath, "utf8"));
+        admin.initializeApp({
+          credential: admin.credential.cert(serviceAccount),
+        });
+        console.log(`[Firestore Service] Initialized using Service Account file at: ${keyPath}`);
+        db = admin.firestore();
+        return db;
+      } catch (err: any) {
+        console.error(`[Firestore Service] Error loading service account from ${keyPath}:`, err.message);
+      }
+    }
+  }
+
+  // 3. Fallback to default project ID
+  admin.initializeApp({
+    projectId: projectIdEnv,
+  });
+  console.log("[Firestore Service] Initialized using default project ID:", projectIdEnv);
+  db = admin.firestore();
+  return db;
 }
 
 /**
@@ -103,11 +100,13 @@ export async function upsertOpportunity(opportunity: Opportunity): Promise<"inse
   if (docSnap.exists) {
     const existing = docSnap.data();
     
-    // Check if any key fields changed: deadline, description, tags, title, organizer
+    // Check if any key fields changed: deadline, description, tags, title, organizer, url, isDeadlineEstimated
     const deadlineChanged = existing?.deadline !== opportunity.deadline;
     const descriptionChanged = existing?.description !== opportunity.description;
     const titleChanged = existing?.title !== opportunity.title;
     const organizerChanged = existing?.organizer !== opportunity.organizer;
+    const urlChanged = existing?.url !== opportunity.url;
+    const isDeadlineEstimatedChanged = existing?.isDeadlineEstimated !== opportunity.isDeadlineEstimated;
     
     // Compare tags array
     const existingTags = Array.isArray(existing?.tags) ? existing.tags : [];
@@ -115,8 +114,7 @@ export async function upsertOpportunity(opportunity: Opportunity): Promise<"inse
     const tagsChanged = existingTags.length !== newTags.length || 
       !newTags.every((t: string) => existingTags.includes(t));
       
-    if (!deadlineChanged && !descriptionChanged && !titleChanged && !organizerChanged && !tagsChanged) {
-      console.log(`[Firestore Service] Skipped (No changes): ${opportunity.id} (${opportunity.title})`);
+    if (!deadlineChanged && !descriptionChanged && !titleChanged && !organizerChanged && !urlChanged && !tagsChanged && !isDeadlineEstimatedChanged) {
       return "skipped";
     }
 

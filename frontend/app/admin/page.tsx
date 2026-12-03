@@ -68,13 +68,13 @@ export default function AdminPage() {
       const opps = await getOpportunities();
       setOpportunities(opps);
       
-      const st = await getOpportunityStats();
+      const st = await getOpportunityStats(opps);
       setStats(st);
       
-      const q = await getDataQualityMetrics();
+      const q = await getDataQualityMetrics(opps);
       setQuality(q);
       
-      const d = await getDuplicateReport();
+      const d = await getDuplicateReport(opps);
       setDupReport(d);
     } catch (err) {
       console.error("Error loading quality metrics:", err);

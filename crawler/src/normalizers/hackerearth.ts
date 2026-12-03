@@ -50,9 +50,18 @@ export function normalizeHackerEarthOpportunity(rawItem: HackerEarthRaw, isClist
 
   // Parse and normalize deadline (YYYY-MM-DD)
   const deadlineRaw = (isClist ? rawItem.end : rawItem.end_time) || "";
-  let deadline = new Date().toISOString().split("T")[0];
+  let deadline = "";
+  let isDeadlineEstimated = false;
+
   if (deadlineRaw) {
-    deadline = deadlineRaw.split("T")[0] || deadline;
+    deadline = deadlineRaw.split("T")[0];
+  }
+
+  if (!deadline || isNaN(new Date(deadline).getTime())) {
+    // Default estimated deadline: 14 days from today
+    const estDate = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+    deadline = estDate.toISOString().split("T")[0];
+    isDeadlineEstimated = true;
   }
 
   // Create human-readable description since the API only returns schedule details
@@ -120,5 +129,6 @@ export function normalizeHackerEarthOpportunity(rawItem: HackerEarthRaw, isClist
     isActive,
     tags,
     hash,
+    isDeadlineEstimated,
   };
 }

@@ -90,6 +90,7 @@ export function SavedOpportunitiesSection() {
 
   const loadSaved = useCallback(() => {
     if (user?.uid) {
+      console.log(`[Dashboard Audit] SavedOpportunitiesSection loadSaved() triggered.`);
       Promise.resolve().then(() => {
         setLoading(true);
       });
@@ -98,6 +99,7 @@ export function SavedOpportunitiesSection() {
         getOpportunities(),
       ])
         .then(([savedIds, allOpps]) => {
+          console.log(`[Dashboard Audit] SavedOpportunitiesSection loaded ${savedIds.length} bookmarks out of ${allOpps.length} opportunities.`);
           const saved = allOpps.filter((opp) => savedIds.includes(opp.id));
           setSavedOpportunities(saved);
         })
@@ -113,14 +115,28 @@ export function SavedOpportunitiesSection() {
     }
   }, [user]);
 
+  const syncBookmarks = useCallback(() => {
+    if (user?.uid) {
+      Promise.all([
+        getSavedOpportunities(user.uid),
+        getOpportunities(),
+      ])
+        .then(([savedIds, allOpps]) => {
+          const saved = allOpps.filter((opp) => savedIds.includes(opp.id));
+          setSavedOpportunities(saved);
+        })
+        .catch(console.error);
+    }
+  }, [user]);
+
   useEffect(() => {
     loadSaved();
 
-    window.addEventListener("bookmark-updated", loadSaved);
+    window.addEventListener("bookmark-updated", syncBookmarks);
     return () => {
-      window.removeEventListener("bookmark-updated", loadSaved);
+      window.removeEventListener("bookmark-updated", syncBookmarks);
     };
-  }, [loadSaved]);
+  }, [loadSaved, syncBookmarks]);
 
   const handleUnsave = async (oppId: string) => {
     if (!user) return;
@@ -133,7 +149,7 @@ export function SavedOpportunitiesSection() {
       window.dispatchEvent(new Event("bookmark-updated"));
     } catch (err) {
       console.error("Failed to unsave opportunity:", err);
-      loadSaved();
+      syncBookmarks();
     }
   };
 
@@ -288,13 +304,21 @@ export function AIRecommendationsSection() {
     }
   }, [user]);
 
+  const syncBookmarks = useCallback(() => {
+    if (user?.uid) {
+      getSavedOpportunities(user.uid)
+        .then(setSavedIds)
+        .catch(console.error);
+    }
+  }, [user]);
+
   useEffect(() => {
     loadRecommendations();
-    window.addEventListener("bookmark-updated", loadRecommendations);
+    window.addEventListener("bookmark-updated", syncBookmarks);
     return () => {
-      window.removeEventListener("bookmark-updated", loadRecommendations);
+      window.removeEventListener("bookmark-updated", syncBookmarks);
     };
-  }, [loadRecommendations]);
+  }, [loadRecommendations, syncBookmarks]);
 
   const handleToggleSave = async (oppId: string) => {
     if (!user) return;
@@ -311,7 +335,7 @@ export function AIRecommendationsSection() {
       window.dispatchEvent(new Event("bookmark-updated"));
     } catch (err) {
       console.error("Failed to toggle bookmark:", err);
-      loadRecommendations();
+      syncBookmarks();
     }
   };
 
@@ -458,17 +482,29 @@ export function ApplicationTrackerBoard() {
     }
   }, [user]);
 
+  const syncApplications = useCallback(() => {
+    if (user?.uid) {
+      getApplications(user.uid).then(setApplications).catch(console.error);
+    }
+  }, [user]);
+
+  const syncBookmarks = useCallback(() => {
+    if (user?.uid) {
+      getSavedOpportunities(user.uid).then(setSavedIds).catch(console.error);
+    }
+  }, [user]);
+
   useEffect(() => {
     Promise.resolve().then(() => {
       loadData();
     });
-    window.addEventListener("tracker-updated", loadData);
-    window.addEventListener("bookmark-updated", loadData);
+    window.addEventListener("tracker-updated", syncApplications);
+    window.addEventListener("bookmark-updated", syncBookmarks);
     return () => {
-      window.removeEventListener("tracker-updated", loadData);
-      window.removeEventListener("bookmark-updated", loadData);
+      window.removeEventListener("tracker-updated", syncApplications);
+      window.removeEventListener("bookmark-updated", syncBookmarks);
     };
-  }, [loadData]);
+  }, [loadData, syncApplications, syncBookmarks]);
 
   const handleStatusChange = async (oppId: string, status: "applied" | "interview" | "offer" | "rejected" | "none") => {
     if (!user) return;

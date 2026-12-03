@@ -6,3 +6,12 @@ crawler/dist/
 
 .env
 .env.local
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!firebase.json
+!firestore.indexes.json
+serviceAccountKey.json
+*service-account*.json
+*firebase-adminsdk*.json

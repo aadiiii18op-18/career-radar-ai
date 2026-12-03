@@ -8,7 +8,7 @@ import { initFirestore, isDuplicateHash, upsertOpportunity } from "./services/fi
 import type { Opportunity } from "./types/opportunity";
 
 async function main() {
-  const isDryRun = process.env.DRY_RUN !== "false" && (process.env.DRY_RUN === "true" || !process.env.FIREBASE_SERVICE_ACCOUNT);
+  const isDryRun = process.env.DRY_RUN ? process.env.DRY_RUN.toLowerCase() === "true" : false;
   console.log("=== CareerRadarAI Opportunity Ingestion Orchestrator ===");
   console.log(`Mode: ${isDryRun ? "DRY RUN (Simulated DB writes)" : "PRODUCTION (Live DB writes)"}`);
 

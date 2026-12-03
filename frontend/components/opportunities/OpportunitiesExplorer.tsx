@@ -4,7 +4,7 @@ import { useMemo, useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthProvider";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { 
-  getOpportunities, 
+  getOpportunitiesPaginated,
   getProfile, 
   getSavedOpportunities, 
   saveOpportunity, 
@@ -12,8 +12,9 @@ import {
   getApplications,
   setApplicationStatus,
   removeApplication,
-  type ApplicationStatus,
-  type Application
+  type DocumentSnapshot,
+  type Application,
+  type ApplicationStatus
 } from "@/lib/firestore";
 import { calculateMatchScore } from "@/lib/match-score";
 import type { Opportunity } from "@/types/opportunity";
@@ -53,6 +54,11 @@ export function OpportunitiesExplorer({ opportunities = [] }: OpportunitiesExplo
   const [savedIds, setSavedIds] = useState<string[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
 
+  // Pagination states
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageCursors, setPageCursors] = useState<(DocumentSnapshot | null)[]>([null]);
+  const [hasMore, setHasMore] = useState(false);
+
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
@@ -67,15 +73,54 @@ export function OpportunitiesExplorer({ opportunities = [] }: OpportunitiesExplo
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [isInitialSyncDone, setIsInitialSyncDone] = useState(false);
 
-  // Fetch opportunities from Firestore on mount
-  useEffect(() => {
-    getOpportunities()
-      .then(setOpportunitiesList)
-      .catch((err) => console.error("Error loading opportunities:", err))
-      .finally(() => {
-        setLoadingOpps(false);
+  // Real Firestore-side paginated fetch
+  const fetchPage = useCallback(async (pageNum: number, cursorDoc: DocumentSnapshot | null) => {
+    console.log(`[Explorer Audit] fetchPage() triggered for page ${pageNum} (Cursor ID: ${cursorDoc ? cursorDoc.id : "null"}). Filters:`, {
+      categories: selectedCategories,
+      sources: selectedSources,
+      showOnlyActive,
+      sortBy
+    });
+    setLoadingOpps(true);
+    try {
+      const result = await getOpportunitiesPaginated({
+        pageSize: 20,
+        startAfterDoc: cursorDoc,
+        categories: selectedCategories,
+        sources: selectedSources,
+        showOnlyActive,
+        sortBy,
       });
-  }, []);
+
+      console.log(`[Explorer Audit] fetchPage() completed for page ${pageNum}. Returned ${result.opportunities.length} items. HasMore: ${result.hasMore}`);
+      setOpportunitiesList(result.opportunities);
+      setHasMore(result.hasMore);
+
+      if (result.lastDoc) {
+        setPageCursors((prev) => {
+          const updated = [...prev];
+          updated[pageNum] = result.lastDoc;
+          return updated;
+        });
+      }
+    } catch (err) {
+      console.error("Error loading paginated opportunities:", err);
+    } finally {
+      setLoadingOpps(false);
+    }
+  }, [selectedCategories, selectedSources, showOnlyActive, sortBy]);
+
+  // Fetch page 1 on mount or when filter/sort criteria change
+  useEffect(() => {
+    if (isInitialSyncDone) {
+      console.log(`[Explorer Audit] Filter/Sort/Sync effect fired. Resetting to Page 1.`);
+      Promise.resolve().then(() => {
+        setCurrentPage(1);
+        setPageCursors([null]);
+        fetchPage(1, null);
+      });
+    }
+  }, [isInitialSyncDone, selectedCategories, selectedSources, showOnlyActive, sortBy, fetchPage]);
 
   // Fetch profile on mount/user change
   useEffect(() => {
@@ -250,6 +295,24 @@ export function OpportunitiesExplorer({ opportunities = [] }: OpportunitiesExplo
       console.error("Failed to update status:", err);
       fetchApplications();
     }
+  };
+
+  const handleNextPage = () => {
+    if (!hasMore || loadingOpps) return;
+    const nextCursor = pageCursors[currentPage] || null;
+    const nextPage = currentPage + 1;
+    setCurrentPage(nextPage);
+    fetchPage(nextPage, nextCursor);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handlePrevPage = () => {
+    if (currentPage <= 1 || loadingOpps) return;
+    const prevPage = currentPage - 1;
+    const prevCursor = pageCursors[prevPage - 1] || null;
+    setCurrentPage(prevPage);
+    fetchPage(prevPage, prevCursor);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   // Suggest profile improvements if matching fields are missing
@@ -757,6 +820,42 @@ export function OpportunitiesExplorer({ opportunities = [] }: OpportunitiesExplo
               >
                 Reset Filters
               </button>
+            </div>
+          )}
+
+          {/* Real Firestore Cursor Pagination Controls */}
+          {sortedAndFilteredOpportunities.length > 0 && (
+            <div className="mt-12 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-t border-white/5 pt-6">
+              <div className="text-sm text-zinc-400">
+                Page <span className="font-semibold text-white">{currentPage}</span>
+                <span className="text-zinc-500 ml-1">
+                  • Showing <span className="font-medium text-zinc-300">{sortedAndFilteredOpportunities.length}</span> opportunities
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  disabled={currentPage === 1 || loadingOpps}
+                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-xs font-semibold text-zinc-300 transition-all hover:border-white/20 hover:bg-white/10 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                >
+                  &larr; Previous Page
+                </button>
+
+                <span className="text-xs font-medium text-zinc-500 px-1">
+                  Page {currentPage}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handleNextPage}
+                  disabled={!hasMore || loadingOpps}
+                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-xs font-semibold text-zinc-300 transition-all hover:border-white/20 hover:bg-white/10 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                >
+                  Next Page &rarr;
+                </button>
+              </div>
             </div>
           )}
         </div>
