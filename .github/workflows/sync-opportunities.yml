@@ -36,6 +36,8 @@ jobs:
         env:
           # Injects Firebase Service Account secrets securely from Github Secrets
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          # Grant production write authorization ONLY on main branch (scheduled or manual)
+          ALLOW_PROD_CRAWLER_WRITE: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
           # Production run (writes to Firestore)
           DRY_RUN: 'false'
           NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'career-radar-ai'

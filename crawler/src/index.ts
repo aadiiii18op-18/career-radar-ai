@@ -4,15 +4,29 @@ import { fetchUnstopOpportunities } from "./fetchers/unstop";
 import { fetchHackerEarthChallenges } from "./fetchers/hackerearth";
 import { normalizeHackerEarthOpportunity } from "./normalizers/hackerearth";
 import { fetchInternshalaOpportunities } from "./fetchers/internshala";
-import { initFirestore, isDuplicateHash, upsertOpportunity } from "./services/firestore";
+import {
+  assertFirestoreAuthorized,
+  initFirestore,
+  isDuplicateHash,
+  upsertOpportunity,
+  verifyEmulatorReachable,
+} from "./services/firestore";
 import type { Opportunity } from "./types/opportunity";
 
 async function main() {
   const isDryRun = process.env.DRY_RUN ? process.env.DRY_RUN.toLowerCase() === "true" : false;
   console.log("=== CareerRadarAI Opportunity Ingestion Orchestrator ===");
-  console.log(`Mode: ${isDryRun ? "DRY RUN (Simulated DB writes)" : "PRODUCTION (Live DB writes)"}`);
+  console.log(`Mode: ${isDryRun ? "DRY RUN (Simulated DB writes)" : "LIVE DB WRITES"}`);
 
   try {
+    // Fail fast before fetching external sources if DB writes are not authorized
+    if (!isDryRun) {
+      const targetConfig = assertFirestoreAuthorized("crawler run");
+      if (targetConfig.mode === "emulator") {
+        await verifyEmulatorReachable(targetConfig.host, targetConfig.port);
+      }
+    }
+
     // 1. Fetch from Devfolio, Unstop, HackerEarth, and Internshala in parallel
     console.log("\n[Orchestrator] Starting parallel fetching...");
     const [rawDevfolio, unstopOpps, heResult, internshalaOpps] = await Promise.all([
@@ -246,6 +260,7 @@ async function main() {
     console.log("\nRun completed successfully.");
   } catch (error: any) {
     console.error("\n[Fatal Ingestion Error]:", error.message);
+    process.exitCode = 1;
   }
 }
 
