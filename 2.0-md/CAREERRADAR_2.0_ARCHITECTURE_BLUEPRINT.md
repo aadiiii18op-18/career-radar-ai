@@ -831,3 +831,29 @@ Each phase is designed to run alongside the live Firestore MVP without breaking 
     - **Do not** deploy microservices, Kubernetes, Kafka, Redis, or Meilisearch on Day 1—monolithic Fastify + PostgreSQL scales comfortably past `50,000` opportunities and `1,000+` concurrent users.
     - **Do not** attempt an unverified "big-bang" Firestore deletion or force-migrate Firebase Auth passwords during the database cutover.
     - **Do not** trust client-supplied `userId`, `matchScore`, or `ADMIN_EMAILS` arrays—enforce JWT verification, RBAC, and scoring strictly on the backend.
+
+---
+
+## 18. Phase 0 Completion Addendum (Current Verified Baseline)
+
+> [!NOTE]
+> Sections 1–17 above preserve the approved CareerRadarAI 2.0 target blueprint. **Neon PostgreSQL migration has not started.** This addendum records the verified Phase 0A + Phase 0B safety and isolation baseline implemented on branch `chore/career-radar-2.0-phase-0`.
+
+### Completed Pre-Migration Safety & Stabilization Baseline
+
+1. **Firestore Rules & Local Emulator Isolation:**
+   - Tracked verbatim security rules in [`firestore.rules`](../firestore.rules) and configured local Firestore Emulator (`127.0.0.1:8080`, UI `4000`) in [`firebase.json`](../firebase.json).
+   - Client initialization in [`frontend/lib/firebase/config.ts`](../frontend/lib/firebase/config.ts) strictly isolates `next dev` to the emulator and fails closed (`[Firebase Safety Guard]`) instead of hitting production Firestore; `getFirebaseAuth()` remains unchanged.
+2. **Crawler Safety & CI Branch Guard:**
+   - [`crawler/src/services/firestore.ts`](../crawler/src/services/firestore.ts) enforces `ALLOW_PROD_CRAWLER_WRITE=true` for production writes or validated `FIRESTORE_EMULATOR_HOST` for local emulator testing.
+   - [`.github/workflows/sync-opportunities.yml`](../.github/workflows/sync-opportunities.yml) restricts `ALLOW_PROD_CRAWLER_WRITE` to `'true'` only when `github.ref == 'refs/heads/main'`.
+3. **Targeted Firestore Reads (Pre-Postgres Reductions):**
+   - [`frontend/lib/firestore.ts`](../frontend/lib/firestore.ts) adds `getOpportunitiesByIds()` (`documentId()` `in` chunked at `30`), gates `[Firestore Audit]` logs and `window.__FIRESTORE_AUDIT__` to development only, and moves `incrementOpportunityViews()` off direct client `updateDoc` calls.
+   - [`frontend/components/auth/DashboardContent.tsx`](../frontend/components/auth/DashboardContent.tsx) (`SavedOpportunitiesSection`, `ApplicationTrackerBoard`) loads bookmarked and tracked records via `getOpportunitiesByIds()` instead of `getOpportunities()`.
+   - [`frontend/components/opportunities/OpportunitiesExplorer.tsx`](../frontend/components/opportunities/OpportunitiesExplorer.tsx) removes the redundant `bookmark-updated` $\rightarrow$ `fetchApplications` listener.
+4. **Server-Only View Counter & Card Safety:**
+   - Added Next.js Route Handler `POST /api/opportunities/[id]/view` using server-only `firebase-admin` ([`admin.ts`](../frontend/lib/firebase/admin.ts), [`view-counter.ts`](../frontend/lib/server/view-counter.ts)) so client browsers cannot write directly to `/opportunities/{id}`, without weakening `firestore.rules`. Production deployments must configure `FIREBASE_SERVICE_ACCOUNT` (or `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`) server-side; otherwise the route fails closed with HTTP `503`.
+   - Added [`getCategoryStyle()`](../frontend/lib/categories.ts) fallback styling in `OpportunityCard` and `OpportunityDetailClient` to handle unexpected categories safely.
+5. **Deferred Items & Testing Limits:**
+   - `PersonalizedFeed`, `AIRecommendationsCount`, `AIRecommendationsSection`, `AdminPage` quality metrics, and Firestore `archiveExpiredOpportunities` / stats helpers still execute `getOpportunities()` until Neon PostgreSQL and backend recommendations are implemented in later phases.
+   - Production Firestore read counts were not measured live during Phase 0B; verification used local synthetic Firestore Emulator datasets (`0` `firestore.googleapis.com` network calls confirmed in browser and Node integration suites). Authenticated browser UI flows on `/dashboard` and `/profile` remain unverified live pending an interactive authenticated test session.
