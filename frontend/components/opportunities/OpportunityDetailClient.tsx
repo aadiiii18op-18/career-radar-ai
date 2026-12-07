@@ -22,7 +22,7 @@ import type { Opportunity } from "@/types/opportunity";
 import type { UserProfile } from "@/types/profile";
 import { OpportunityCard } from "./OpportunityCard";
 import { daysUntilDeadline, formatDeadline } from "@/lib/format-date";
-import { categoryStyles } from "@/lib/categories";
+import { getCategoryStyle } from "@/lib/categories";
 
 interface OpportunityDetailClientProps {
   id: string;
@@ -306,7 +306,7 @@ export function OpportunityDetailClient({ id }: OpportunityDetailClientProps) {
     );
   }
 
-  const styles = categoryStyles[opportunity.category] || { badge: "", dot: "" };
+  const styles = getCategoryStyle(opportunity.category);
   const daysLeft = daysUntilDeadline(opportunity.deadline);
   const isExpired = opportunity.isActive === false || daysLeft < 0;
   const isOpportunitySaved = savedIds.includes(opportunity.id);

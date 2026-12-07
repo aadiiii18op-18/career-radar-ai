@@ -2,13 +2,14 @@
 
 import { useAuth } from "@/contexts/AuthProvider";
 import Link from "next/link";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { 
   getProfile, 
   getSavedOpportunities, 
   saveOpportunity, 
   unsaveOpportunity, 
   getOpportunities,
+  getOpportunitiesByIds,
   getApplications,
   setApplicationStatus,
   removeApplication,
@@ -90,17 +91,15 @@ export function SavedOpportunitiesSection() {
 
   const loadSaved = useCallback(() => {
     if (user?.uid) {
-      console.log(`[Dashboard Audit] SavedOpportunitiesSection loadSaved() triggered.`);
       Promise.resolve().then(() => {
         setLoading(true);
       });
-      Promise.all([
-        getSavedOpportunities(user.uid),
-        getOpportunities(),
-      ])
-        .then(([savedIds, allOpps]) => {
-          console.log(`[Dashboard Audit] SavedOpportunitiesSection loaded ${savedIds.length} bookmarks out of ${allOpps.length} opportunities.`);
-          const saved = allOpps.filter((opp) => savedIds.includes(opp.id));
+      getSavedOpportunities(user.uid)
+        .then(async (savedIds) => {
+          const saved = await getOpportunitiesByIds(savedIds);
+          if (process.env.NODE_ENV === "development") {
+            console.log(`[Dashboard Audit] SavedOpportunitiesSection loaded ${saved.length} of ${savedIds.length} bookmarked opportunities via targeted ID query.`);
+          }
           setSavedOpportunities(saved);
         })
         .catch((err) => console.error("Error loading saved opportunities:", err))
@@ -117,12 +116,9 @@ export function SavedOpportunitiesSection() {
 
   const syncBookmarks = useCallback(() => {
     if (user?.uid) {
-      Promise.all([
-        getSavedOpportunities(user.uid),
-        getOpportunities(),
-      ])
-        .then(([savedIds, allOpps]) => {
-          const saved = allOpps.filter((opp) => savedIds.includes(opp.id));
+      getSavedOpportunities(user.uid)
+        .then((savedIds) => getOpportunitiesByIds(savedIds))
+        .then((saved) => {
           setSavedOpportunities(saved);
         })
         .catch(console.error);
@@ -462,17 +458,44 @@ export function ApplicationTrackerBoard() {
   const [applications, setApplications] = useState<Application[]>([]);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const loadedOppIdsRef = useRef<Set<string>>(new Set());
+
+  const ensureOpportunitiesLoaded = useCallback(async (ids: string[]) => {
+    const missingIds = Array.from(
+      new Set(ids.filter((id) => id && !loadedOppIdsRef.current.has(id)))
+    );
+    if (missingIds.length === 0) return;
+
+    const fetched = await getOpportunitiesByIds(missingIds);
+    for (const opp of fetched) {
+      loadedOppIdsRef.current.add(opp.id);
+    }
+    setOpportunities((prev) => {
+      const existingIds = new Set(prev.map((o) => o.id));
+      const merged = [...prev];
+      for (const opp of fetched) {
+        if (!existingIds.has(opp.id)) {
+          merged.push(opp);
+        }
+      }
+      return merged;
+    });
+  }, []);
 
   const loadData = useCallback(() => {
     if (user?.uid) {
       Promise.all([
-        getOpportunities(),
         getSavedOpportunities(user.uid),
         getApplications(user.uid),
         getProfile(user.uid)
       ])
-        .then(([allOpps, bookmarks, apps, prof]) => {
-          setOpportunities(allOpps);
+        .then(async ([bookmarks, apps, prof]) => {
+          const neededIds = Array.from(
+            new Set([...bookmarks, ...apps.map((a) => a.opportunityId)])
+          );
+          const relevantOpps = await getOpportunitiesByIds(neededIds);
+          loadedOppIdsRef.current = new Set(relevantOpps.map((o) => o.id));
+          setOpportunities(relevantOpps);
           setSavedIds(bookmarks);
           setApplications(apps);
           setProfile(prof);
@@ -484,15 +507,25 @@ export function ApplicationTrackerBoard() {
 
   const syncApplications = useCallback(() => {
     if (user?.uid) {
-      getApplications(user.uid).then(setApplications).catch(console.error);
+      getApplications(user.uid)
+        .then(async (apps) => {
+          setApplications(apps);
+          await ensureOpportunitiesLoaded(apps.map((a) => a.opportunityId));
+        })
+        .catch(console.error);
     }
-  }, [user]);
+  }, [user, ensureOpportunitiesLoaded]);
 
   const syncBookmarks = useCallback(() => {
     if (user?.uid) {
-      getSavedOpportunities(user.uid).then(setSavedIds).catch(console.error);
+      getSavedOpportunities(user.uid)
+        .then(async (bookmarks) => {
+          setSavedIds(bookmarks);
+          await ensureOpportunitiesLoaded(bookmarks);
+        })
+        .catch(console.error);
     }
-  }, [user]);
+  }, [user, ensureOpportunitiesLoaded]);
 
   useEffect(() => {
     Promise.resolve().then(() => {

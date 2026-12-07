@@ -1,6 +1,6 @@
 "use client";
 
-import { categoryStyles } from "@/lib/categories";
+import { getCategoryStyle } from "@/lib/categories";
 import { daysUntilDeadline, formatDeadline } from "@/lib/format-date";
 import type { Opportunity } from "@/types/opportunity";
 import Link from "next/link";
@@ -28,7 +28,7 @@ export function OpportunityCard({
   onChangeTrackerStatus,
   maskAiFields,
 }: OpportunityCardProps) {
-  const styles = categoryStyles[opportunity.category];
+  const styles = getCategoryStyle(opportunity.category);
   const daysLeft = daysUntilDeadline(opportunity.deadline);
   const urgency =
     daysLeft <= 14
@@ -56,7 +56,7 @@ export function OpportunityCard({
           <span
             className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${styles.badge}`}
           >
-            {opportunity.category}
+            {opportunity.category || "Opportunity"}
           </span>
           {opportunity.source && (
             <span className="inline-flex shrink-0 items-center rounded-full bg-white/5 border border-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">

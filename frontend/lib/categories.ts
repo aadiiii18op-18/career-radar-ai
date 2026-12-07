@@ -38,3 +38,24 @@ export const categoryStyles: Record<
     dot: "bg-rose-400",
   },
 };
+
+export const DEFAULT_CATEGORY_STYLE: { badge: string; dot: string } = {
+  badge: "bg-zinc-500/10 text-zinc-400 ring-zinc-500/20",
+  dot: "bg-zinc-400",
+};
+
+/**
+ * Resolves badge and dot styling for an opportunity category with a safe
+ * fallback when an unrecognized or missing category value is encountered.
+ */
+export function getCategoryStyle(
+  category?: string | null
+): { badge: string; dot: string } {
+  if (
+    category &&
+    Object.prototype.hasOwnProperty.call(categoryStyles, category)
+  ) {
+    return categoryStyles[category as OpportunityCategory];
+  }
+  return DEFAULT_CATEGORY_STYLE;
+}

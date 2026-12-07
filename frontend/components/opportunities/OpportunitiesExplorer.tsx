@@ -173,10 +173,8 @@ export function OpportunitiesExplorer({ opportunities = [] }: OpportunitiesExplo
   useEffect(() => {
     fetchApplications();
     window.addEventListener("tracker-updated", fetchApplications);
-    window.addEventListener("bookmark-updated", fetchApplications);
     return () => {
       window.removeEventListener("tracker-updated", fetchApplications);
-      window.removeEventListener("bookmark-updated", fetchApplications);
     };
   }, [user, fetchApplications]);
 
