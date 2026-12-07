@@ -12,6 +12,7 @@ crawler/dist/
 !tsconfig.json
 !firebase.json
 !firestore.indexes.json
+!frontend/drizzle/meta/*.json
 serviceAccountKey.json
 *service-account*.json
 *firebase-adminsdk*.json

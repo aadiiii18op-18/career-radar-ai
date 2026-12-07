@@ -6,21 +6,29 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "node scripts/migrate-dev.mjs --check-only",
+    "db:migrate:dev": "node scripts/migrate-dev.mjs"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "drizzle-orm": "^0.45.4",
     "firebase": "^12.14.0",
     "firebase-admin": "^12.7.0",
     "framer-motion": "^12.40.0",
     "next": "16.2.7",
+    "pg": "^8.23.1",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^9",
     "eslint-config-next": "16.2.7",
     "tailwindcss": "^4",
